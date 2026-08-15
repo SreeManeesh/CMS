@@ -1,0 +1,38 @@
+name: Deploy to VPS
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cms
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy CMS stack via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          command_timeout: 45m
+          script_stop: true
+          script: |
+            set -e
+            cd /var/www/cms-app
+            cd backend && git fetch origin && git reset --hard @{u} && cd ..
+            cd frontend && git fetch origin && git reset --hard @{u} && cd ..
+
+            # Clear stale/orphan containers that block recreate
+            # (e.g. fa1f948b37f8_cms-backend left from a cancelled deploy)
+            docker ps -aq --filter "name=cms-backend" | xargs -r docker rm -f
+            docker ps -aq --filter "name=cms-frontend" | xargs -r docker rm -f
+            docker compose down --remove-orphans || true
+
+            docker compose up -d --build --remove-orphans
+            docker compose exec -T backend npx prisma migrate deploy
